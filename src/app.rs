@@ -53,6 +53,8 @@ pub enum Ev {
     /// прочитали из буфера обмена / перетаскивания: пути и «вырезано»
     Paste(PathBuf, Vec<PathBuf>, bool),
     Dropped { x: i32, y: i32, dst: PathBuf, paths: Vec<PathBuf>, ours: bool },
+    /// the screen reader asked to focus (false) or press (true) the control with this index
+    A11y(usize, bool),
 }
 
 pub(crate) struct Press {
@@ -73,6 +75,8 @@ pub struct App {
     pub(crate) qh: QueueHandle<App>,
     pub(crate) handle: LoopHandle<'static, App>,
     pub(crate) tx: Sender<Ev>,
+    /// the controls of the last frame for the screen reader (nemo_px::a11y_bridge)
+    pub(crate) reader: nemo_px::a11y_bridge::Reader,
     pub(crate) registry: RegistryState,
     pub(crate) seat: SeatState,
     pub(crate) outputs: OutputState,
@@ -196,6 +200,7 @@ pub fn run(fm_init: impl FnOnce(Option<calloop::channel::Sender<Msg>>) -> Fm) ->
         qh: qh.clone(),
         handle: handle.clone(),
         tx: tx.clone(),
+        reader: Default::default(),
         registry: RegistryState::new(&globals),
         seat: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
@@ -377,6 +382,14 @@ impl App {
 
     pub(crate) fn on_ev(&mut self, e: Ev) {
         match e {
+            // a press from the screen reader is a click on the control under the centre of that node
+            Ev::A11y(i, press) => {
+                let hit = self.reader.node(i).and_then(|n| nemo_px::a11y::zone_for(&self.zones, n).map(|z| (z.act.clone(), n.rect)));
+                if let (true, Some((act, r))) = (press, hit) {
+                    self.on_click(act, 0x110, (r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64, false);
+                    self.after_input();
+                }
+            }
             Ev::Fm(m) => match m {
                 Msg::Listed { view, gen, res, free } => self.fm.on_listed(view, gen, res, free),
                 Msg::Changed(p) => {
@@ -611,10 +624,20 @@ impl App {
         let blur;
         {
             let mut ui = Ui { cv: Canvas::new(buf, w, h), f: &mut self.fonts, ic: &mut self.icons, t: self.fm.look.theme, zones: vec![], ptr: self.ptr, down, anim: false, blink: self.blink, tr: crate::i18n::tr };
+            self.reader.begin();
             draw::draw(&mut ui, &self.fm, w, h);
             self.zones = std::mem::take(&mut ui.zones);
             self.anim = ui.anim || scrolling;
             blur = std::mem::take(&mut ui.cv.blur);
+        }
+        {
+            let tx = self.tx.clone();
+            let title = self.fm.title();
+            self.reader.end("", &title, move || {
+                Box::new(move |i, press| {
+                    let _ = tx.send(Ev::A11y(i, press));
+                })
+            });
         }
         if up {
             nemo_px::gfx::upscale(&scratch, w, h, unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) }, pw, ph);

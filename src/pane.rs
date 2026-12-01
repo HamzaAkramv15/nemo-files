@@ -81,6 +81,8 @@ pub(crate) fn pane(ui: &mut Ui, fm: &Fm, pi: usize, r: R) {
             }
         }
         ui.zone(ir.inter(&body), Act::Item(pi, i), Cur::Pointer);
+        // the rows are drawn by hand: tell the screen reader what each one is (a file or a folder, selected or not)
+        ui.note(nemo_px::a11y::Role::Button, &e.name, "", ir.inter(&body), false, sel, true, 0.0);
         // появление: клетки проявляются волной сверху вниз
         if reveal_ms > 0.0 {
             let delay = (i.saturating_sub(first)).min(40) as f32 * 9.0;
